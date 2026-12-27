@@ -23,17 +23,36 @@ Sparse requests still pay cold startup cost. Size memory for two active children
 
 ## Build and verify
 
-Use the CI checkout on Linux with Node 22 and Rust stable. The locked release build
+Use the CI checkout on Linux with Node 22.24.0 and Rust stable. The locked release build
 and tests run before the baseline and static Playwright suites. The export script
 temporarily excludes the dynamic Next endpoint and proxy only on disposable runners,
 restoring them on exit. Do not set GITHUB_ACTIONS on a developer checkout.
-The release needs only the following root-owned, read-only files:
+Download the matching tools-linux-x64-COMMIT artifact from a successful CI run.
+The archive contains the executable, static site, service unit, analysis code,
+locked transitive dependencies of cheerio and ipaddr.js, and the official x64
+Linux Node binary. No package install, NVM initialization or home access is needed.
+The packager verifies the Node tarball against the SHA-256 pinned in edge/package.sh
+and checks the extracted version. For upgrades check the new digest against the
+signed release checksums and update the setup-node version and test together.
 
-- tools-edge from edge/target/release, executable
-- bin/node from a trusted Linux x86-64 Node 22 distribution, executable
-- out/ including the hidden and framework asset paths
-- build/edge/analyze.js and build/src/lib/site-check/ from the TypeScript compilation
-- node_modules/ from npm ci --omit=dev for the same package-lock.json and architecture
+Check the commit and archive digest against the trusted CI log before unpacking.
+With an empty staging directory, run:
+
+```sh
+sha256sum -c tools-linux-x64.tar.gz.sha256
+tar --no-same-owner -xzf tools-linux-x64.tar.gz -C "$stage"
+(cd "$stage" && sha256sum --quiet -c SHA256SUMS && ./bin/node -v && cat RELEASE)
+```
+
+Retain LICENSE and licenses/ with the distribution. They include the Node release
+license and notices, font OFLs, Rust and npm inventories and upstream license files.
+The font notices in edge/font-licenses come from google/fonts at revision
+d50d12f162efc7bde4ce60f64b03949c56c9f317 under ofl/{fraunces,inter,jetbrainsmono}.
+Archive metadata, ordering, ownership, permissions and gzip timestamps are normalized.
+CI assembles twice in separate directories and requires byte equality before testing
+the extracted tarball. This verifies reproducible packaging from the same compiled
+inputs. Independent rebuilds with different toolchains or upstream fonts may differ.
+The checksum files check integrity, not the identity of the publisher.
 
 Never ship the mock preload, test files, environment files or a developer checkout.
 Build against a compatible glibc and verify ldd, bin/node --version, trust
@@ -44,7 +63,12 @@ The target has glibc 2.36, systemd 252 and Nginx 1.30.9. Its existing Node lives
 under a home directory hidden by ProtectHome. Keep that restriction. CI checks the
 Rust executable's required glibc symbols against 2.36. The integration runner checks
 the unit, the candidate and previous listeners, headers, blocked target and both
-directions of an Nginx switch on loopback. It does not model public TLS or Cloudflare.
+directions of an Nginx switch on loopback. It runs Playwright through Nginx against
+the extracted archive, with ProtectHome and PATH restricted to the bundled bin/.
+It does not model public TLS or Cloudflare. The data-studio accessibility check
+runs 12 additional times against each direct listener without retries. Keep text
+and background changes atomic on selected tabs, as crossfading the two can produce
+an intermediate unreadable state even when the final colors pass.
 
 The isolated comparison runs edge/measure.py next before export and then single
 and edge on the same runner. All inherit the synthetic preload. A single warm

@@ -93,6 +93,7 @@ configure 3021
 kill -HUP "$proxy"
 sleep 1
 check 3021
+TOOLS_PACKAGED=1 npm run test:e2e -- --retries=0
 # Only after exercising the unmodified unit, inject a mock outside the release.
 sudo install -m644 edge/mock.cjs /opt/belluzzi-tools/mock.cjs
 sed '/^\[Service\]/a Environment=NODE_OPTIONS=--require=/opt/belluzzi-tools/mock.cjs' "$release/tools.service" |

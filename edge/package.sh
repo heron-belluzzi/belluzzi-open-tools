@@ -5,7 +5,6 @@ export LC_ALL=C TZ=UTC
 umask 022
 version=v22.24.0
 node_sha=d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
-fonts=d50d12f162efc7bde4ce60f64b03949c56c9f317
 work=$(mktemp -d "$RUNNER_TEMP/tools-package.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 archive=node-$version-linux-x64.tar.xz
@@ -14,9 +13,6 @@ echo "$node_sha  $work/$archive" | sha256sum -c -
 tar -xJf "$work/$archive" -C "$work" --strip-components=1 \
   "node-$version-linux-x64/bin/node" "node-$version-linux-x64/LICENSE"
 test "$("$work/bin/node" -v)" = "$version"
-for font in fraunces inter jetbrainsmono; do
-  curl --retry 3 -fsSL "https://raw.githubusercontent.com/google/fonts/$fonts/ofl/$font/OFL.txt" -o "$work/$font-OFL.txt"
-done
 
 assemble() {
   local stage="$work/$1"
@@ -25,7 +21,7 @@ assemble() {
   install -m755 edge/target/release/tools-edge "$stage/tools-edge"
   cp LICENSE edge/tools.service "$stage/"
   cp "$work/LICENSE" "$stage/licenses/node-LICENSE"
-  cp "$work/"*-OFL.txt "$stage/licenses/fonts/"
+  cp edge/font-licenses/*-OFL.txt "$stage/licenses/fonts/"
   cp -R edge/target/release/rust-licenses "$stage/licenses/rust"
   cp -R out "$stage/"
   cp -R build/edge build/src "$stage/build/"
