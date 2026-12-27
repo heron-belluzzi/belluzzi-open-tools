@@ -1,0 +1,84 @@
+"""Run sequentially in the same disposable Linux job, never against a live host."""
+import json, os, pathlib, re, signal, subprocess, sys, threading, time
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+mode = sys.argv[1]
+cmd = ["node",".next/standalone/server.js"] if mode == "next" else ["edge/target/release/tools-edge"]
+env = dict(os.environ, HOSTNAME="127.0.0.1", PORT="3000",
+           NODE_OPTIONS="--require="+os.path.abspath("edge/mock.cjs"))
+proc = subprocess.Popen(cmd, env=env, start_new_session=True)
+def fetch(path, data=None, status=200):
+    req = Request("http://127.0.0.1:3000"+path, data, {"Content-Type":"application/json"})
+    try:
+        res = urlopen(req,timeout=20)
+    except HTTPError as err:
+        res = err
+    with res:
+        raw = res.read()
+        assert res.status == status, (res.status,raw[:100])
+        return raw
+
+def sample(pid):
+    base = pathlib.Path("/proc")/str(pid)
+    try:
+        pss = int(re.search(r"^Pss:\s+(\d+)",(base/"smaps_rollup").read_text(),re.M)[1])
+        children = set(c for f in base.glob("task/*/children") for c in f.read_text().split())
+        return pss + sum(sample(c) for c in children)
+    except (OSError,TypeError):
+        return 0
+
+def ticks():
+    fields = pathlib.Path(f"/proc/{proc.pid}/stat").read_text().rsplit(")",1)[1].split()
+    return sum(map(int,fields[11:15])) / os.sysconf("SC_CLK_TCK")
+
+def normalize(x):
+    if isinstance(x,dict):
+        return {k:normalize(v) for k,v in x.items() if k not in ("durationMs","responseTimeMs","analyzedAt")}
+    if isinstance(x,list): return list(map(normalize,x))
+    if isinstance(x,str): return re.sub(r"\d+ ms","N ms",x)
+    return x
+
+samples=[]
+stop=threading.Event()
+def monitor():
+    while not stop.wait(.01): samples.append(sample(proc.pid))
+try:
+    for _ in range(100):
+        assert proc.poll() is None
+        try:
+            fetch("/api/health")
+            break
+        except OSError: time.sleep(.1)
+    paths = ["/"+lang+slug for lang in ("pt","en") for slug in ("","/pass","/check","/data","/utm","/qr")]
+    for path in paths: assert b"<html" in fetch(path)
+    time.sleep(1)
+    idle=sample(proc.pid)
+    start=ticks()
+    for path in paths*20: fetch(path)
+    pages=ticks()-start
+    thread=threading.Thread(target=monitor)
+    thread.start()
+    start=ticks()
+    reports=[]
+    for _ in range(4):
+        reports.append(normalize(json.loads(fetch("/api/site-check",b'{"url":"http://fixture.invalid/"}'))))
+    cpu=ticks()-start
+    stop.set()
+    thread.join()
+    assert idle and samples
+    print(mode,"idle MiB",round(idle/1024,2),"peak MiB",round(max(samples)/1024,2),
+          "240 pages CPU s",round(pages,3),"4 checks CPU s",round(cpu,3),flush=True)
+    ref=pathlib.Path("build-reference.json")
+    if mode=="next": ref.write_text(json.dumps(reports[0]))
+    else:
+        assert all(r == json.loads(ref.read_text()) for r in reports), reports[0]
+        for body,status in [(b"x"*4097,400),(b"{}",400),(b'{"url":"http://127.0.0.1"}',403),
+                            (b'{"url":"http://localhost"}',403),(b'{"url":"http://fixture.invalid:8080"}',400)]:
+            fetch("/api/site-check",body,status)
+        for _ in range(2): fetch("/api/site-check",b"{}",400)
+        assert json.loads(fetch("/api/site-check",b"{}",429))["error"]["code"]=="RATE_LIMITED"
+finally:
+    stop.set()
+    if proc.poll() is None: os.killpg(proc.pid,signal.SIGTERM)
+    proc.wait(timeout=10)

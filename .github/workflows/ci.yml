@@ -13,19 +13,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cd edge && cargo fmt && cargo generate-lockfile
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sources
-          path: |
-            edge/Cargo.lock
-            edge/src/main.rs
       - run: cd edge && cargo test --release --locked && cargo build --release --locked
       - uses: actions/upload-artifact@v4
         with:
           name: binary
           path: edge/target/release/tools-edge
   quality:
+    needs: rust
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -58,3 +52,13 @@ jobs:
 
       - name: End-to-end tests
         run: npm run test:e2e
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary
+          path: edge/target/release
+      - run: chmod +x edge/target/release/tools-edge
+      - run: python3 edge/measure.py next
+      - run: bash edge/export.sh
+      - run: python3 edge/measure.py edge
+      - run: TOOLS_EDGE=1 npm run test:e2e

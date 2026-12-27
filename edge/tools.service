@@ -1,0 +1,21 @@
+[Unit]
+Description=Belluzzi tools static frontend and site check
+After=network.target
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/belluzzi-tools/current
+ExecStart=/opt/belluzzi-tools/current/tools-edge
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
