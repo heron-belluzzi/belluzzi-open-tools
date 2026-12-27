@@ -132,6 +132,13 @@ try:
             fetch(api,b'{"url":"http://fixture.invalid/hang"}',408,other)
             assert not children(proc.pid)
             fetch(api,b'{"url":"http://fixture.invalid/"}',200,other)
+            first=children(proc.pid)
+            assert len(first)==1
+            for i in range(19):
+                fetch(api,b'{"url":"http://fixture.invalid/"}',200,f"192.0.2.{20+i//10}")
+                if i<18: assert children(proc.pid)==first
+            assert not children(proc.pid)
+            print("timeout recovery and 20-job retirement verified",flush=True)
 finally:
     stop.set()
     if proc.poll() is None: os.killpg(proc.pid,signal.SIGTERM)

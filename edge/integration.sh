@@ -30,7 +30,10 @@ sudo install -m755 edge/target/release/tools-edge "$release/tools-edge"
 sudo cp -r out node_modules "$release/"
 sudo cp -r build/edge build/src "$release/build/"
 sudo chmod -R a+rX "$release"
-sudo install -m644 edge/tools.service "$unit"
+# A CI-only preload keeps a successful child warm for the shutdown test.
+sudo install -m644 edge/mock.cjs "$release/mock.cjs"
+sed '/^\[Service\]/a Environment=NODE_OPTIONS=--require=/opt/belluzzi-tools/current/mock.cjs' edge/tools.service |
+  sudo tee "$unit" >/dev/null
 installed=1
 sudo systemctl daemon-reload
 sudo systemd-analyze verify "$unit"
@@ -92,8 +95,16 @@ configure 3021
 kill -HUP "$proxy"
 sleep 1
 check 3021
+curl -fsS -H 'Content-Type: application/json' -d '{"url":"http://fixture.invalid/"}' \
+  http://127.0.0.1:13020/api/site-check -o "$work/report"
+grep -q normalizedUrl "$work/report"
+parent=$(systemctl show tools.service -p MainPID --value)
+child=$(pgrep -P "$parent" -x node)
 configure 3020
 kill -HUP "$proxy"
 sleep 1
+test -d "/proc/$child"
 sudo systemctl stop tools.service
+test ! -d "/proc/$child"
+echo 'systemd reaped the warm analyzer'
 check 3020
