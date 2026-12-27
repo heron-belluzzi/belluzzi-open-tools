@@ -17,7 +17,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: process.env.CI
+    command: process.env.TOOLS_EDGE ? "edge/target/release/tools-edge" : process.env.CI
       ? "npm run start"
       : "npm run build && npm run start",
     url: "http://127.0.0.1:3000/api/health",

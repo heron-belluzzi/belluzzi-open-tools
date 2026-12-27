@@ -30,10 +30,11 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
-  output: "standalone",
+  output: process.env.TOOLS_EXPORT ? "export" : "standalone",
   poweredByHeader: false,
   reactStrictMode: true,
   async headers() {
+    if (process.env.TOOLS_EXPORT) return [];
     return [
       {
         source: "/(.*)",
