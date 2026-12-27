@@ -3,9 +3,17 @@
 set -eu
 test "${GITHUB_ACTIONS:-}" = true
 npx --no-install tsc edge/analyze.ts --outDir build --target es2022 --module commonjs --esModuleInterop --skipLibCheck
-mkdir build/routes
-trap 'mv build/routes/site-check src/app/api/; mv build/routes/proxy.ts src/' EXIT
-mv src/proxy.ts src/app/api/site-check build/routes/
+proxy=src/proxy.ts
+api=src/app/api/site-check/route.ts
+test ! -e "$proxy.disabled" && test ! -e "$api.disabled" || exit 1
+restore() {
+  if test -f "$api.disabled"; then mv "$api.disabled" "$api"; fi
+  if test -f "$proxy.disabled"; then mv "$proxy.disabled" "$proxy"; fi
+}
+trap restore EXIT
+mv "$proxy" "$proxy.disabled"
+mv "$api" "$api.disabled"
+set -x
 TOOLS_EXPORT=1 npx --no-install next build
 for lang in pt en; do
   test -s out/$lang.html

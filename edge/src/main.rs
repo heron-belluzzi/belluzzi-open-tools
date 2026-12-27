@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, process::Command, sync::Semaphore, time::timeout};
 use tower::ServiceExt;
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 
 #[derive(Default)]
 struct Rates(HashMap<String, (Instant, u8)>);
@@ -207,10 +207,14 @@ async fn files(mut req: Request) -> Response {
     }
     let mut r = ServeDir::new("out")
         .append_index_html_on_directories(false)
+        .not_found_service(ServeFile::new("out/404.html"))
         .oneshot(req)
         .await
         .unwrap()
         .into_response();
+    if path.starts_with("/_next/static/") && r.status().is_success() {
+        r.headers_mut().insert("cache-control", "public,max-age=31536000,immutable".parse().unwrap());
+    }
     if let Some(c) = cookie {
         r.headers_mut().insert("set-cookie", c.parse().unwrap());
     }
@@ -220,24 +224,40 @@ async fn files(mut req: Request) -> Response {
     }
     r
 }
+async fn health() -> Json<Value> {
+    let package: Value = serde_json::from_str(include_str!("../../package.json")).unwrap();
+    Json(json!({"status":"ok","service":"belluzzi-open-tools","version":package["version"]}))
+}
+
+async fn security_headers(mut r: Response) -> Response {
+    r.headers_mut().entry("cache-control").or_insert("no-store".parse().unwrap());
+    for (name, value) in [
+        ("content-security-policy", "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; object-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; upgrade-insecure-requests"),
+        ("referrer-policy", "strict-origin-when-cross-origin"),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("x-dns-prefetch-control", "off"),
+        ("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
+    ] {
+        r.headers_mut().insert(name, value.parse().unwrap());
+    }
+    r
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let limits = Arc::new(Limits {
         rates: Mutex::default(),
         slots: Arc::new(Semaphore::new(2)),
     });
-    let app=Router::new().route("/api/site-check",post(check))
- .route("/api/health",get(||async{Json(json!({"status":"ok","service":"belluzzi-open-tools","version":"0.5.0"}))}))
- .fallback(files).with_state(limits)
- .layer(axum::middleware::map_response(|mut r:Response|async move{
-  for (name,value) in [
-   ("cache-control","no-store"),
-   ("content-security-policy","default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; object-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; upgrade-insecure-requests"),
-   ("referrer-policy","strict-origin-when-cross-origin"),("x-content-type-options","nosniff"),("x-frame-options","DENY"),("x-dns-prefetch-control","off"),("permissions-policy","camera=(), microphone=(), geolocation=(), payment=(), usb=()")
-  ]{r.headers_mut().insert(name,value.parse().unwrap());}
-  r
- }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000")
+    let app = Router::new()
+        .route("/api/site-check", post(check))
+        .route("/api/health", get(health))
+        .fallback(files)
+        .with_state(limits)
+        .layer(axum::middleware::map_response(security_headers));
+    let port = std::env::var("TOOLS_PORT").unwrap_or_else(|_| "3000".into());
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port.parse::<u16>().unwrap()))
         .await
         .unwrap();
     axum::serve(listener, app).await.unwrap();

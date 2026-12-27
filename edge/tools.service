@@ -4,6 +4,7 @@ After=network.target
 
 [Service]
 DynamicUser=yes
+Environment=TOOLS_PORT=3021
 WorkingDirectory=/opt/belluzzi-tools/current
 ExecStart=/opt/belluzzi-tools/current/tools-edge
 Restart=on-failure

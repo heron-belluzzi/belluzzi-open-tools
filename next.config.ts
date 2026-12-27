@@ -34,7 +34,7 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
   async headers() {
-    if (process.env.TOOLS_EXPORT) return [];
+
     return [
       {
         source: "/(.*)",
@@ -43,5 +43,7 @@ const nextConfig: NextConfig = {
     ];
   },
 };
+
+if (process.env.TOOLS_EXPORT) delete nextConfig.headers;
 
 export default withNextIntl(nextConfig);

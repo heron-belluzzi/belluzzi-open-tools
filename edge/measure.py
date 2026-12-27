@@ -2,14 +2,15 @@
 import json, os, pathlib, re, signal, subprocess, sys, threading, time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
+from concurrent.futures import ThreadPoolExecutor
 
 mode = sys.argv[1]
 cmd = ["node",".next/standalone/server.js"] if mode == "next" else ["edge/target/release/tools-edge"]
 env = dict(os.environ, HOSTNAME="127.0.0.1", PORT="3000",
            NODE_OPTIONS="--require="+os.path.abspath("edge/mock.cjs"))
 proc = subprocess.Popen(cmd, env=env, start_new_session=True)
-def fetch(path, data=None, status=200):
-    req = Request("http://127.0.0.1:3000"+path, data, {"Content-Type":"application/json"})
+def fetch(path, data=None, status=200, client="192.0.2.1"):
+    req = Request("http://127.0.0.1:3000"+path, data, {"Content-Type":"application/json","X-Real-IP":client})
     try:
         res = urlopen(req,timeout=20)
     except HTTPError as err:
@@ -78,6 +79,21 @@ try:
             fetch("/api/site-check",body,status)
         for _ in range(2): fetch("/api/site-check",b"{}",400)
         assert json.loads(fetch("/api/site-check",b"{}",429))["error"]["code"]=="RATE_LIMITED"
+        api="/api/site-check"
+        other="192.0.2.2"
+        for target,status,code in [
+            ("mixed.invalid",403,"TARGET_BLOCKED"),
+            ("fixture.invalid/redirect",403,"TARGET_BLOCKED"),
+            ("fixture.invalid/oversize",413,"RESPONSE_TOO_LARGE"),
+        ]:
+            data=json.dumps({"url":"http://"+target}).encode()
+            assert json.loads(fetch(api,data,status,other))["error"]["code"]==code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending=[pool.submit(fetch,api,b'{"url":"http://fixture.invalid/slow"}',200,other) for _ in range(2)]
+            time.sleep(.25)
+            assert json.loads(fetch(api,b"{}",429,other))["error"]["code"]=="BUSY"
+            for future in pending: future.result()
+        fetch(api,b"{}",400,other)
 finally:
     stop.set()
     if proc.poll() is None: os.killpg(proc.pid,signal.SIGTERM)
