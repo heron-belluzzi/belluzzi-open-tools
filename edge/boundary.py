@@ -86,8 +86,11 @@ lines.on("line", line => {
 
 with service() as proc, contextlib.closing(client()) as conn:
     for payload in (b"{}", b"not JSON", b'{"url":42}', iter([b" " * 4095, b"{}"])):
-        assert post(conn, payload, 400)["error"]["code"] == "INVALID_URL"
-    post(conn, body("bad"), 400, mime="application/jsonp")
+        # A size rejection may close an incompletely drained chunked connection.
+        with contextlib.closing(client()) as invalid:
+            assert post(invalid, payload, 400)["error"]["code"] == "INVALID_URL"
+    with contextlib.closing(client()) as invalid:
+        post(invalid, body("bad"), 400, mime="application/jsonp")
     assert not children(proc)
     abandoned = client()
     abandoned.request("POST", API, body("slow"), {"Content-Type":"application/json"})
@@ -107,13 +110,13 @@ with service() as proc, contextlib.closing(client()) as conn:
 with service() as proc, contextlib.closing(client()) as conn:
     for i in range(10000):
         post(conn, b"{}", 400, f"10.0.{i//256}.{i%256}")
-    assert post(conn, b"{}", 429)["error"]["code"] == "RATE_LIMITED"
+    assert post(conn, b"", 429)["error"]["code"] == "RATE_LIMITED"
     assert not children(proc)
 
     def burst():
         with contextlib.closing(client()) as c:
             for _ in range(500):
-                assert post(c, b"{}", 429)["error"]["code"] == "RATE_LIMITED"
+                assert post(c, b"", 429)["error"]["code"] == "RATE_LIMITED"
 
     latencies = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
