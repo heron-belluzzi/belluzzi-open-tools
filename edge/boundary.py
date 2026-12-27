@@ -113,6 +113,10 @@ with service() as proc, contextlib.closing(client()) as conn:
     assert post(conn, b"", 429)["error"]["code"] == "RATE_LIMITED"
     assert not children(proc)
 
+    # A rejected body can leave unread bytes. Never reuse this socket.
+    with contextlib.closing(client()) as rejected:
+        assert post(rejected, b"{}", 429)["error"]["code"] == "RATE_LIMITED"
+
     def burst():
         with contextlib.closing(client()) as c:
             for _ in range(500):

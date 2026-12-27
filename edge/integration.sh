@@ -25,8 +25,26 @@ trap cleanup EXIT
 sudo mkdir /opt/belluzzi-tools
 created=1
 sha256sum -c tools-linux-x64.tar.gz.sha256
-sudo mkdir "$release"
-sudo tar -xzf tools-linux-x64.tar.gz -C "$release" --no-same-owner
+root=/opt/belluzzi-tools
+for slot in a b; do
+  sudo mkdir "$root/$slot"
+  sudo tar -xzf tools-linux-x64.tar.gz -C "$root/$slot" --no-same-owner
+  (cd "$root/$slot" && sha256sum --quiet -c SHA256SUMS)
+done
+switch_release() {
+  sudo ln -s "$1" "$root/pending"
+  sudo mv -Tf "$root/pending" "$release"
+  test "$(readlink -f "$release")" = "$root/$1"
+}
+switch_release a
+for exe in "$release/bin/node" "$release/tools-edge"; do
+  max=$(readelf -V "$exe" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+  echo "$exe requires $max"
+  test -n "$max"
+  dpkg --compare-versions "${max#GLIBC_}" le 2.36
+  ldd "$exe" > "$work/dependencies"
+  if grep -q 'not found' "$work/dependencies"; then exit 1; fi
+done
 (cd "$release" && sha256sum --quiet -c SHA256SUMS)
 test "$("$release/bin/node" -v)" = v22.24.0
 test -s "$release/licenses/node-LICENSE"
@@ -37,6 +55,15 @@ sudo systemd-analyze verify "$unit"
 sudo systemctl start tools.service
 test "$(systemctl show tools.service -p ProtectHome --value)" = yes
 curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:3021/api/health
+for slot in b a; do
+  sudo systemctl stop tools.service
+  switch_release "$slot"
+  sudo systemctl start tools.service
+  curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:3021/api/health
+  pid=$(systemctl show tools.service -p MainPID --value)
+  test "$(sudo readlink "/proc/$pid/exe")" = "$root/$slot/tools-edge"
+  echo "verified release link $slot"
+done
 HOSTNAME=127.0.0.1 PORT=3020 node "$RUNNER_TEMP/previous/server.js" &
 previous=$!
 curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:3020/api/health
@@ -106,7 +133,7 @@ curl -fsS -H 'Content-Type: application/json' -d '{"url":"http://fixture.invalid
 grep -q normalizedUrl "$work/report"
 parent=$(systemctl show tools.service -p MainPID --value)
 child=$(pgrep -P "$parent" -x node)
-test "$(sudo readlink "/proc/$child/exe")" = "$release/bin/node"
+test "$(sudo readlink "/proc/$child/exe")" = "$(readlink -f "$release/bin/node")"
 echo "verified bundled Node under ProtectHome"
 configure 3020
 kill -HUP "$proxy"

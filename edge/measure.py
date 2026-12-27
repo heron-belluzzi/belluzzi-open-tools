@@ -139,6 +139,74 @@ try:
                 if i<18: assert children(proc.pid)==first
             assert not children(proc.pid)
             print("timeout recovery and 20-job retirement verified",flush=True)
+    # Separate clients keep the benchmark below the per-IP limiter.
+    # Both implementations start each series with the HTTP server warm.
+    def timed(path, client):
+        begin = time.monotonic()
+        data = json.dumps({"url": "http://fixture.invalid/" + path}).encode()
+        report = json.loads(fetch(api_path, data, 200, client))
+        assert report["target"]["normalizedUrl"] == "http://fixture.invalid/" + path
+        return round((time.monotonic() - begin) * 1000, 2)
+
+    def series(index, name, batches, width, gap):
+        if mode != "next":
+            assert not children(proc.pid)
+        points = []
+        done = threading.Event()
+
+        def observe():
+            while not done.wait(.025):
+                value = sample(proc.pid)
+                if value:
+                    points.append((time.monotonic(), value))
+
+        watcher = threading.Thread(target=observe)
+        latencies = []
+        lifetimes = []
+        start = ticks()
+        begin = time.monotonic()
+        points.append((begin, sample(proc.pid)))
+        watcher.start()
+        try:
+            with ThreadPoolExecutor(max_workers=width) as pool:
+                for batch in range(batches):
+                    due = time.monotonic() + (gap if batch else 0)
+                    for page in paths:
+                        fetch(page)
+                    time.sleep(max(0, due - time.monotonic()))
+                    path = "slow" if width == 2 else ""
+                    jobs = [pool.submit(timed, path, f"198.51.100.{index*40+batch*width+j+1}")
+                            for j in range(width)]
+                    latencies.extend(job.result() for job in jobs)
+                    lifetimes.append(sorted(children(proc.pid)))
+            # Include teardown and the same idle window for the original.
+            time.sleep(6)
+            if mode != "next":
+                assert not children(proc.pid)
+        finally:
+            done.set()
+            watcher.join()
+        cpu = ticks() - start
+        end = time.monotonic()
+        points.append((end, sample(proc.pid)))
+        assert points[0][1] and points[-1][1]
+        area = sum((b[0]-a[0])*(a[1]+b[1])/2048 for a,b in zip(points, points[1:]))
+        print("mixed", json.dumps(dict(
+            mode=mode, scenario=name, pages=batches*len(paths), checks=len(latencies),
+            cpu_s=round(cpu,3), elapsed_s=round(end-begin,3),
+            p95_ms=sorted(latencies)[(95*len(latencies)-1)//100],
+            latency_ms=latencies, tree_peak_MiB=round(max(v for _,v in points)/1024,2),
+            tree_end_MiB=round(points[-1][1]/1024,2), tree_MiB_s=round(area,2),
+            tree_avg_MiB=round(area/(end-begin),2), samples=len(points),
+            workers_seen=len({pid for group in lifetimes for pid in group})
+        )), flush=True)
+
+    api_path = "/api/site-check"
+    if mode != "single":
+        for index, pause in enumerate((4.9, 5.0, 5.1)):
+            series(index, f"gap-{pause}", 5, 1, pause)
+        series(3, "retire-21", 21, 1, 0)
+        series(4, "double", 11, 2, 0)
 finally:
     stop.set()
     if proc.poll() is None: os.killpg(proc.pid,signal.SIGTERM)

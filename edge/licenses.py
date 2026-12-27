@@ -57,6 +57,8 @@ def npm(dest):
     for path in sorted(runtime):
         shutil.copytree(path, dest.parent.parent / path, ignore=shutil.ignore_patterns(
             "node_modules", "test", "tests", "__tests__", "*.test.*", "*.spec.*", ".github"))
+    direct = {"node_modules/" + name for name in packages[""]["dependencies"]}
+    missing = []
     for path, pkg in sorted(packages.items()):
         root = Path(path)
         if not path or pkg.get("dev") or not root.is_dir():
@@ -64,7 +66,15 @@ def npm(dest):
         files = notices(root, dest / path)
         if root in runtime and not files:
             raise RuntimeError("Missing runtime notices for " + path)
+        if path in direct:
+            direct.remove(path)
+            if not files or not all((dest / path / f).stat().st_size for f in files):
+                missing.append(path)
+        if not files or all(f.lower().startswith("readme") for f in files):
+            print("Review client notice:", path, pkg.get("license"), files)
         yield [path, pkg["version"], pkg.get("license"), files, root in runtime]
+    if direct or missing:
+        raise RuntimeError(f"Missing direct notices: {sorted(direct)} {missing}")
     compiled = Path("node_modules/next/dist/compiled")
     for path in compiled.rglob("LICENSE*"):
         if path.is_file():
