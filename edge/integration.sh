@@ -24,20 +24,18 @@ cleanup() {
 trap cleanup EXIT
 sudo mkdir /opt/belluzzi-tools
 created=1
-sudo mkdir -p "$release/bin" "$release/build"
-sudo install -m755 "$(command -v node)" "$release/bin/node"
-sudo install -m755 edge/target/release/tools-edge "$release/tools-edge"
-sudo cp -r out node_modules "$release/"
-sudo cp -r build/edge build/src "$release/build/"
-sudo chmod -R a+rX "$release"
-# A CI-only preload keeps a successful child warm for the shutdown test.
-sudo install -m644 edge/mock.cjs "$release/mock.cjs"
-sed '/^\[Service\]/a Environment=NODE_OPTIONS=--require=/opt/belluzzi-tools/current/mock.cjs' edge/tools.service |
-  sudo tee "$unit" >/dev/null
+sha256sum -c tools-linux-x64.tar.gz.sha256
+sudo mkdir "$release"
+sudo tar -xzf tools-linux-x64.tar.gz -C "$release" --no-same-owner
+(cd "$release" && sha256sum --quiet -c SHA256SUMS)
+test "$("$release/bin/node" -v)" = v22.24.0
+test -s "$release/licenses/node-LICENSE"
+sudo install -m644 "$release/tools.service" "$unit"
 installed=1
 sudo systemctl daemon-reload
 sudo systemd-analyze verify "$unit"
 sudo systemctl start tools.service
+test "$(systemctl show tools.service -p ProtectHome --value)" = yes
 curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:3021/api/health
 HOSTNAME=127.0.0.1 PORT=3020 node "$RUNNER_TEMP/previous/server.js" &
 previous=$!
@@ -95,11 +93,20 @@ configure 3021
 kill -HUP "$proxy"
 sleep 1
 check 3021
+# Only after exercising the unmodified unit, inject a mock outside the release.
+sudo install -m644 edge/mock.cjs /opt/belluzzi-tools/mock.cjs
+sed '/^\[Service\]/a Environment=NODE_OPTIONS=--require=/opt/belluzzi-tools/mock.cjs' "$release/tools.service" |
+  sudo tee "$unit" >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl restart tools.service
+curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:3021/api/health
 curl -fsS -H 'Content-Type: application/json' -d '{"url":"http://fixture.invalid/"}' \
   http://127.0.0.1:13020/api/site-check -o "$work/report"
 grep -q normalizedUrl "$work/report"
 parent=$(systemctl show tools.service -p MainPID --value)
 child=$(pgrep -P "$parent" -x node)
+test "$(sudo readlink "/proc/$child/exe")" = "$release/bin/node"
+echo "verified bundled Node under ProtectHome"
 configure 3020
 kill -HUP "$proxy"
 sleep 1
@@ -108,3 +115,4 @@ sudo systemctl stop tools.service
 test ! -d "/proc/$child"
 echo 'systemd reaped the warm analyzer'
 check 3020
+(cd "$release" && sha256sum --quiet -c SHA256SUMS)

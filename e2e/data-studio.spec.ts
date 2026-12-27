@@ -111,4 +111,26 @@ test("supports keyboard tabs, mobile layout and accessibility", async ({
       () => document.documentElement.scrollWidth > window.innerWidth,
     ),
   ).toBe(false);
+  const selectedTab = page.getByRole("tab", { name: "YAML" });
+  // A simultaneous foreground/background fade crosses a low-contrast midpoint.
+  expect(await selectedTab.evaluate((tab) => getComputedStyle(tab).transitionProperty))
+    .toBe("border-color");
+  for (const colorScheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${colorScheme}\\b`));
+    const ratio = await selectedTab.evaluate((tab) => {
+      const style = getComputedStyle(tab);
+      function luminance(rgb: string) {
+        const channels = rgb.match(/\d+/g)!.map(Number).map((channel) => {
+          const c = channel / 255;
+          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+      }
+      const fg = luminance(style.color);
+      const bg = luminance(style.backgroundColor);
+      return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+    });
+    expect(ratio).toBeGreaterThanOrEqual(4.5);
+  }
 });

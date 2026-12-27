@@ -18,10 +18,13 @@ jobs:
           max=$(readelf -V edge/target/release/tools-edge | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
           echo "$max"
           dpkg --compare-versions "${max#GLIBC_}" le 2.36
+      - run: python3 edge/licenses.py rust edge/target/release/rust-licenses
       - uses: actions/upload-artifact@v4
         with:
           name: binary
-          path: edge/target/release/tools-edge
+          path: |
+            edge/target/release/tools-edge
+            edge/target/release/rust-licenses
   quality:
     needs: rust
     runs-on: ubuntu-latest
@@ -33,7 +36,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: '22.24.0'
           cache: npm
 
       - name: Install dependencies
@@ -55,7 +58,8 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: End-to-end tests
-        run: npm run test:e2e
+        run: npm run test:e2e -- --retries=0
+      - run: npm run test:e2e -- e2e/data-studio.spec.ts -g 'supports keyboard tabs' --repeat-each=12 --retries=0 --workers=2
 
       - uses: actions/download-artifact@v4
         with:
@@ -67,8 +71,18 @@ jobs:
       - run: bash edge/export.sh
       - run: python3 edge/measure.py single
       - run: python3 edge/measure.py edge
-      - run: TOOLS_EDGE=1 npm run test:e2e
+      - run: TOOLS_EDGE=1 npm run test:e2e -- --retries=0
+      - run: TOOLS_EDGE=1 npm run test:e2e -- e2e/data-studio.spec.ts -g 'supports keyboard tabs' --repeat-each=12 --retries=0 --workers=2
+      - run: bash edge/package.sh
       - name: Verify systemd, Nginx cutover and rollback on disposable runner
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: bash edge/integration.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tools-linux-x64-${{ github.sha }}
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            tools-linux-x64.tar.gz
+            tools-linux-x64.tar.gz.sha256

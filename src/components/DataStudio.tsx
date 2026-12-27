@@ -243,9 +243,9 @@ export default function DataStudio() {
                   tabIndex={mode === item.value ? 0 : -1}
                   onClick={() => selectMode(item.value)}
                   onKeyDown={(event) => navigateTabs(event, index)}
-                  className={`min-h-11 rounded-lg border px-3 py-2 font-mono text-[10px] uppercase tracking-widest transition-colors ${
+                  className={`min-h-11 rounded-lg border px-3 py-2 font-mono text-[10px] uppercase tracking-widest transition-[border-color] ${
                     mode === item.value
-                      ? "border-accent bg-accent text-bg"
+                      ? "border-accent bg-accent text-bg dark:bg-accent-hover"
                       : "border-border bg-bg text-ink hover:border-accent/60"
                   }`}
                 >
