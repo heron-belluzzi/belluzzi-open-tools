@@ -113,7 +113,15 @@ kill -HUP "$proxy"
 sleep 1
 test -d "/proc/$child"
 sudo systemctl stop tools.service
-test ! -d "/proc/$child"
+# Unit stop can complete just before PID 1 collects the exited child.
+for _ in {1..40}; do
+  if [[ ! -d /proc/$child ]]; then break; fi
+  sleep .05
+done
+if [[ -d /proc/$child ]]; then
+  ps -p "$child" -o pid,ppid,state,comm
+  exit 1
+fi
 echo 'systemd reaped the warm analyzer'
 check 3020
 (cd "$release" && sha256sum --quiet -c SHA256SUMS)

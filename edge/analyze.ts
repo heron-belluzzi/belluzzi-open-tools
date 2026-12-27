@@ -3,9 +3,9 @@ import { toSiteCheckError } from "../src/lib/site-check/errors";
 
 import { createInterface } from "node:readline";
 
-async function analyze(line: string) {
+async function analyze(url: string) {
   try {
-    return await analyzeSite(JSON.parse(line));
+    return await analyzeSite(url);
   } catch (error) {
     return { error: { code: toSiteCheckError(error).code } };
   }
@@ -14,8 +14,9 @@ async function analyze(line: string) {
 async function run() {
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of input) {
-    const result = await analyze(line);
-    process.stdout.write(JSON.stringify(result) + "\n");
+    const { id, url } = JSON.parse(line) as { id: number; url: string };
+    const result = await analyze(url);
+    process.stdout.write(JSON.stringify({ id, result }) + "\n");
   }
 }
 

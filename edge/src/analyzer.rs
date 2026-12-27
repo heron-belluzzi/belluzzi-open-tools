@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::{io, process::Stdio, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdout, Command},
     sync::Mutex,
     time::{timeout, Instant},
@@ -10,6 +10,7 @@ use tokio::{
 const IDLE: Duration = Duration::from_secs(5);
 const DEADLINE: Duration = Duration::from_secs(18);
 const MAX_JOBS: u32 = 20;
+const MAX_FRAME: u64 = 4 * 1024 * 1024;
 
 struct Worker {
     child: Child,
@@ -32,13 +33,17 @@ impl Worker {
     }
 
     async fn request(&mut self, url: &str) -> io::Result<Value> {
-        let mut line = serde_json::to_vec(url)?;
+        let mut line = serde_json::to_vec(&serde_json::json!({"id":self.jobs,"url":url}))?;
         line.push(b'\n');
         self.child.stdin.as_mut().unwrap().write_all(&line).await?;
         let mut response = Vec::new();
-        self.output.read_until(b'\n', &mut response).await?;
-        let value: Value = serde_json::from_slice(&response)?;
-        if !value.is_object() || !response.ends_with(b"\n") {
+        (&mut self.output).take(MAX_FRAME).read_until(b'\n', &mut response).await?;
+        if !response.ends_with(b"\n") || !self.output.buffer().is_empty() {
+            return Err(io::Error::other("invalid analyzer frame"));
+        }
+        let mut frame: Value = serde_json::from_slice(&response)?;
+        let value = frame.get_mut("result").map(Value::take).unwrap_or_default();
+        if frame["id"] != self.jobs || !crate::contract::valid(&value) {
             return Err(io::Error::other("invalid analyzer response"));
         }
         self.jobs += 1;

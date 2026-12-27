@@ -21,6 +21,15 @@ retain unreachable heap data until collection or exit. This is logical isolation
 not a separate OS process per customer. Use one-shot mode if that boundary is needed.
 Sparse requests still pay cold startup cost. Size memory for two active children.
 
+The parent accepts at most 4 MiB per newline-delimited frame and checks the
+per-worker sequence, report structure and summary counts before sending a 200.
+Unexpected frames retire the worker and produce a generic 502. Client disconnects
+do not release the pipe early. Admission maintains an ordered deadline index for up
+to 10,000 normalized client addresses. Each POST clears at most 16 expired entries
+plus the caller's own expired window. Unknown clients at capacity receive 429.
+The loopback boundary suite measures health p95 under 4,000 rejected requests with
+a full table. Its 150 ms ceiling is a CI regression check, not a production SLA.
+
 ## Build and verify
 
 Use the CI checkout on Linux with Node 22.24.0 and Rust stable. The locked release build

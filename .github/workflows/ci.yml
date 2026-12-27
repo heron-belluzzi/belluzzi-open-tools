@@ -69,6 +69,7 @@ jobs:
       - run: python3 edge/measure.py next
       - run: mv .next/standalone "$RUNNER_TEMP/previous"
       - run: bash edge/export.sh
+      - run: python3 edge/boundary.py
       - run: python3 edge/measure.py single
       - run: python3 edge/measure.py edge
       - run: TOOLS_EDGE=1 npm run test:e2e -- --retries=0

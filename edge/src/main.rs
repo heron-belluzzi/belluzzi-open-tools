@@ -8,32 +8,48 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
-
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::{sync::Semaphore, time::timeout};
 mod analyzer;
+mod contract;
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 
 #[derive(Default)]
-struct Rates(HashMap<String, (Instant, u8)>);
+struct Rates {
+    clients: HashMap<Arc<str>, (Instant, u8)>,
+    deadlines: BTreeSet<(Instant, Arc<str>)>,
+}
 impl Rates {
     fn admit(&mut self, key: &str, now: Instant) -> Result<(), u64> {
-        self.0.retain(|_, v| v.0 > now);
-        if self.0.len() >= 10000 && !self.0.contains_key(key) {
+        // Bound cleanup even when an entire traffic burst expires together.
+        for _ in 0..16 {
+            if !self.deadlines.first().is_some_and(|(end, _)| *end <= now) {
+                break;
+            }
+            let (_, expired) = self.deadlines.pop_first().unwrap();
+            self.clients.remove(&expired);
+        }
+        if let Some((end, count)) = self.clients.get_mut(key) {
+            if *end > now {
+                if *count >= 10 {
+                    return Err((*end - now).as_secs_f64().ceil() as u64);
+                }
+                *count += 1;
+                return Ok(());
+            }
+            // This caller may be further down the backlog than the cleanup budget.
+            self.deadlines.remove(&(*end, Arc::from(key)));
+        } else if self.clients.len() >= 10000 {
             return Err(10);
         }
-        let (end, n) = self
-            .0
-            .entry(key.into())
-            .or_insert((now + Duration::from_secs(600), 0));
-        if *n >= 10 {
-            return Err((*end - now).as_secs_f64().ceil() as u64);
-        }
-        *n += 1;
+        let key: Arc<str> = Arc::from(key);
+        let end = now + Duration::from_secs(600);
+        self.deadlines.insert((end, key.clone()));
+        self.clients.insert(key, (end, 1));
         Ok(())
     }
 }
@@ -59,15 +75,15 @@ fn error(code: &str, status: u16, retry: u64) -> Response {
 async fn check(State(l): State<Arc<Limits>>, req: Request) -> Response {
     let h = req.headers();
     let invalid = || error("INVALID_URL", 400, 0);
-    if !header(h, "content-type")
-        .to_ascii_lowercase()
-        .starts_with("application/json")
+    if !header(h, "content-type").split(';').next().unwrap_or("")
+        .trim().eq_ignore_ascii_case("application/json")
         || header(h, "content-length").parse::<u64>().unwrap_or(0) > 4096
     {
         return invalid();
     }
-    let key = header(h, "x-real-ip");
-    if let Err(t) = l.rates.lock().unwrap().admit(key, Instant::now()) {
+    let key = header(h, "x-real-ip").parse::<std::net::IpAddr>()
+        .map(|ip| ip.to_string()).unwrap_or_default();
+    if let Err(t) = l.rates.lock().unwrap().admit(&key, Instant::now()) {
         return error("RATE_LIMITED", 429, t);
     }
     let Ok(slot) = l.slots.clone().try_acquire_owned() else {
@@ -256,4 +272,18 @@ fn limits() {
     assert!(rates.admit("b", t).is_ok());
     assert!(rates.admit("a", t + Duration::from_secs(600)).is_ok());
     assert_eq!(preferred("fr,en-us;q=0.8,pt;q=0.7"), "en");
+}
+
+#[test]
+fn bounded_expiration_at_capacity() {
+    let now = Instant::now();
+    let mut rates = Rates::default();
+    for n in 0..10000 {
+        assert_eq!(rates.admit(&format!("{n:04}"), now), Ok(()));
+    }
+    assert_eq!(rates.admit("new", now), Err(10));
+    assert_eq!(rates.admit("9999", now + Duration::from_secs(600)), Ok(()));
+    assert_eq!(rates.clients.len(), 9984);
+    assert_eq!(rates.deadlines.len(), rates.clients.len());
+    assert_eq!(rates.clients["9999"].1, 1);
 }
