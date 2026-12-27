@@ -9,11 +9,12 @@ use axum::{
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    process::Stdio,
+
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::{io::AsyncWriteExt, process::Command, sync::Semaphore, time::timeout};
+use tokio::{sync::Semaphore, time::timeout};
+mod analyzer;
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -39,6 +40,7 @@ impl Rates {
 struct Limits {
     rates: Mutex<Rates>,
     slots: Arc<Semaphore>,
+    pool: analyzer::Pool,
 }
 fn header<'a>(h: &'a HeaderMap, name: &str) -> &'a str {
     h.get(name).and_then(|v| v.to_str().ok()).unwrap_or("")
@@ -53,26 +55,6 @@ fn error(code: &str, status: u16, retry: u64) -> Response {
         r.headers_mut().insert("retry-after", retry.into());
     }
     r
-}
-async fn analyze(url: &str) -> std::io::Result<Value> {
-    let mut child = Command::new("node")
-        .arg("build/edge/analyze.js")
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(serde_json::to_string(url)?.as_bytes())
-        .await?;
-    let out = child.wait_with_output().await?;
-    if !out.status.success() {
-        return Err(std::io::Error::other("analysis failed"));
-    }
-    Ok(serde_json::from_slice(&out.stdout)?)
 }
 async fn check(State(l): State<Arc<Limits>>, req: Request) -> Response {
     let h = req.headers();
@@ -105,14 +87,14 @@ async fn check(State(l): State<Arc<Limits>>, req: Request) -> Response {
     else {
         return invalid();
     };
-    // Retain the slot until the subprocess exits even if the client disconnects.
+    // Retain the slot through completion even if the client disconnects.
     let result = tokio::spawn(async move {
         let _slot = slot;
-        timeout(Duration::from_secs(18), analyze(&url)).await
+        l.pool.analyze(&url).await
     })
     .await;
     match result {
-        Ok(Ok(Ok(v))) => match v["error"]["code"].as_str() {
+        Ok(Ok(v)) => match v["error"]["code"].as_str() {
             None => Json(v).into_response(),
             Some(c) => error(
                 c,
@@ -126,7 +108,7 @@ async fn check(State(l): State<Arc<Limits>>, req: Request) -> Response {
                 0,
             ),
         },
-        Ok(Err(_)) => error("TIMEOUT", 408, 0),
+
         _ => error("TARGET_UNREACHABLE", 502, 0),
     }
 }
@@ -249,6 +231,7 @@ async fn main() {
     let limits = Arc::new(Limits {
         rates: Mutex::default(),
         slots: Arc::new(Semaphore::new(2)),
+        pool: analyzer::Pool::default(),
     });
     let app = Router::new()
         .route("/api/site-check", post(check))

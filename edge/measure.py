@@ -8,6 +8,7 @@ mode = sys.argv[1]
 cmd = ["node",".next/standalone/server.js"] if mode == "next" else ["edge/target/release/tools-edge"]
 env = dict(os.environ, HOSTNAME="127.0.0.1", PORT="3000",
            NODE_OPTIONS="--require="+os.path.abspath("edge/mock.cjs"))
+if mode=="single": env["TOOLS_ONE_SHOT"]="1"
 proc = subprocess.Popen(cmd, env=env, start_new_session=True)
 def fetch(path, data=None, status=200, client="192.0.2.1"):
     req = Request("http://127.0.0.1:3000"+path, data, {"Content-Type":"application/json","X-Real-IP":client})
@@ -29,9 +30,15 @@ def sample(pid):
     except (OSError,TypeError):
         return 0
 
-def ticks():
-    fields = pathlib.Path(f"/proc/{proc.pid}/stat").read_text().rsplit(")",1)[1].split()
-    return sum(map(int,fields[11:15])) / os.sysconf("SC_CLK_TCK")
+def children(pid):
+    return {int(c) for f in pathlib.Path(f"/proc/{pid}").glob("task/*/children")
+            for c in f.read_text().split()}
+
+def ticks(pid=None):
+    pid=pid or proc.pid
+    fields = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")",1)[1].split()
+    # Include live children and those already waited for by the parent.
+    return sum(map(int,fields[11:15])) / os.sysconf("SC_CLK_TCK") + sum(ticks(c) for c in children(pid))
 
 def normalize(x):
     if isinstance(x,dict):
@@ -62,20 +69,33 @@ try:
     thread.start()
     start=ticks()
     reports=[]
-    for _ in range(4):
+    times=[]
+    for i in range(4):
+        begin=time.monotonic()
         reports.append(normalize(json.loads(fetch("/api/site-check",b'{"url":"http://fixture.invalid/"}'))))
+        times.append(round(1000*(time.monotonic()-begin),1))
+        if i==0: cold=ticks()-start
+    time.sleep(.05)
     cpu=ticks()-start
     stop.set()
     thread.join()
     assert idle and samples
     print(mode,"idle MiB",round(idle/1024,2),"peak MiB",round(max(samples)/1024,2),
-          "240 pages CPU s",round(pages,3),"4 checks CPU s",round(cpu,3),flush=True)
+          "240 pages CPU s",round(pages,3),"4 checks CPU s",round(cpu,3),
+          "cold CPU s",round(cold,3),"latency ms",times,flush=True)
+    start=ticks()
+    for i in range(10):
+        data=json.dumps({"url":f"http://fixture.invalid/?case={i}"}).encode()
+        report=json.loads(fetch("/api/site-check",data,200,"192.0.2.7"))
+        assert report["target"]["normalizedUrl"].endswith(f"?case={i}")
+    print(mode,"10 warm CPU s",round(ticks()-start,3),flush=True)
     tls=normalize(json.loads(fetch("/api/site-check",b'{"url":"https://fixture.invalid/"}',200,"192.0.2.5")))
     assert tls["tls"]["issuer"]=="Synthetic" and tls["tls"]["protocol"]=="TLSv1.3"
     samples.clear()
     stop.clear()
     thread=threading.Thread(target=monitor)
     thread.start()
+    start=ticks()
     with ThreadPoolExecutor(max_workers=2) as pool:
         pending=[pool.submit(fetch,"/api/site-check",b'{"url":"http://fixture.invalid/slow"}',200,"192.0.2.3") for _ in range(2)]
         time.sleep(.25)
@@ -83,7 +103,11 @@ try:
         for future in pending: future.result()
     stop.set()
     thread.join()
-    print(mode,"two concurrent peak MiB",round(max(samples)/1024,2),flush=True)
+    print(mode,"two concurrent peak MiB",round(max(samples)/1024,2),"CPU s",round(ticks()-start,3),flush=True)
+    if mode=="edge": assert len(children(proc.pid))==2
+    time.sleep(6)
+    print(mode,"after 6s MiB",round(sample(proc.pid)/1024,2),flush=True)
+    if mode!="next": assert not children(proc.pid)
     ref=pathlib.Path("build-reference.json")
     if mode=="next": ref.write_text(json.dumps([reports[0],tls]))
     else:
@@ -104,6 +128,10 @@ try:
             data=json.dumps({"url":"http://"+target}).encode()
             assert json.loads(fetch(api,data,status,other))["error"]["code"]==code
         fetch(api,b"{}",400,other)
+        if mode=="edge":
+            fetch(api,b'{"url":"http://fixture.invalid/hang"}',408,other)
+            assert not children(proc.pid)
+            fetch(api,b'{"url":"http://fixture.invalid/"}',200,other)
 finally:
     stop.set()
     if proc.poll() is None: os.killpg(proc.pid,signal.SIGTERM)

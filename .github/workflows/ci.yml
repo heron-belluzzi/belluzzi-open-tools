@@ -10,10 +10,14 @@ permissions:
 
 jobs:
   rust:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - run: cd edge && cargo test --release --locked && cargo build --release --locked
+      - run: |
+          max=$(readelf -V edge/target/release/tools-edge | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          echo "$max"
+          dpkg --compare-versions "${max#GLIBC_}" le 2.36
       - uses: actions/upload-artifact@v4
         with:
           name: binary
@@ -59,6 +63,12 @@ jobs:
           path: edge/target/release
       - run: chmod +x edge/target/release/tools-edge
       - run: python3 edge/measure.py next
+      - run: mv .next/standalone "$RUNNER_TEMP/previous"
       - run: bash edge/export.sh
+      - run: python3 edge/measure.py single
       - run: python3 edge/measure.py edge
       - run: TOOLS_EDGE=1 npm run test:e2e
+      - name: Verify systemd, Nginx cutover and rollback on disposable runner
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash edge/integration.sh

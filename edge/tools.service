@@ -5,6 +5,9 @@ After=network.target
 [Service]
 DynamicUser=yes
 Environment=TOOLS_PORT=3021
+Environment=PATH=/opt/belluzzi-tools/current/bin:/usr/bin:/bin
+KillMode=control-group
+TimeoutStopSec=5
 WorkingDirectory=/opt/belluzzi-tools/current
 ExecStart=/opt/belluzzi-tools/current/tools-edge
 Restart=on-failure

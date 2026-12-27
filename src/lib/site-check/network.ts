@@ -195,6 +195,8 @@ async function requestOnce(
         "User-Agent":
           "Belluzzi-SiteCheck/0.5 (+https://tools.belluzzi.dev/en/check)",
       },
+      // A reused analyzer must never carry sockets or TLS sessions between targets.
+      agent: false,
       lookup: pinnedLookup,
       ...(url.protocol === "https:"
         ? { rejectUnauthorized: false, servername: url.hostname }

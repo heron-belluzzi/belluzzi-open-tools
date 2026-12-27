@@ -18,12 +18,13 @@ for (const scheme of ["http","https"]) {
     opts.lookup(opts.hostname, { all:true }, (err,addresses) => {
       pinned = !err && addresses.length === 1 && addresses[0].address === "93.184.216.34";
     });
-    if (!pinned || (scheme === "https" && opts.servername !== opts.hostname)) {
+    if (!pinned || opts.agent !== false || (scheme === "https" && opts.servername !== opts.hostname)) {
       throw Error("missing pin or SNI");
     }
     const req = new EventEmitter();
     req.setTimeout = () => req;
     req.end = () => setTimeout(() => {
+      if (opts.path === "/hang") return;
       const html = "<html lang='en'><title>Fixture</title><h1>Test</h1></html>";
       const res = Readable.from([Buffer.from(opts.path === "/" ? html : "")]);
       res.statusCode = opts.path === "/" ? 200 : 404;
