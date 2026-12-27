@@ -27,6 +27,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       languages: languageAlternates("check"),
     },
     openGraph: {
+      images: [{ url: `/${locale}/opengraph-image`, width: 1200, height: 630, alt: "Belluzzi Open Tools" }],
       title: t("meta_title"),
       description: t("meta_description"),
       url: `${SITE_URL}${localizedPath(locale, "check")}`,

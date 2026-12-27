@@ -54,6 +54,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       ? "Ferramentas gratuitas, abertas e focadas em privacidade para pessoas, empresas e desenvolvedores."
       : "Free, open and privacy-first tools for people, businesses and developers.",
     openGraph: {
+      images: [{ url: `/${locale}/opengraph-image`, width: 1200, height: 630, alt: SITE_NAME }],
       url: `${SITE_URL}/${locale}`,
       siteName: SITE_NAME,
       title: isPt

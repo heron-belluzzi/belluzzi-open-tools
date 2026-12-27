@@ -32,7 +32,8 @@ on parent directories. The service has no dependencies on application credential
 The isolated comparison runs edge/measure.py next before export and edge/measure.py
 edge afterwards on the same runner. Both inherit the synthetic preload. A single warm
 pass visits all twelve localized pages, then 240 sequential HTML GETs and four sequential
-mocked POSTs. Linux process-tree PSS is sampled after warmup and every 10 ms during
+mocked HTTP POSTs. A separate mock checks TLS report parity and two slow concurrent
+checks exercise the BUSY response while measuring the concurrent peak. Linux process-tree PSS is sampled after warmup and every 10 ms during
 the POSTs. CPU seconds come from /proc stat including waited-for children, excluding
 the client, browser, PM2 and reverse proxy. Short peaks may be missed and CPU resolution
 is one clock tick. Compare trends over multiple runs before making capacity guarantees.

@@ -70,10 +70,25 @@ try:
     assert idle and samples
     print(mode,"idle MiB",round(idle/1024,2),"peak MiB",round(max(samples)/1024,2),
           "240 pages CPU s",round(pages,3),"4 checks CPU s",round(cpu,3),flush=True)
+    tls=normalize(json.loads(fetch("/api/site-check",b'{"url":"https://fixture.invalid/"}',200,"192.0.2.5")))
+    assert tls["tls"]["issuer"]=="Synthetic" and tls["tls"]["protocol"]=="TLSv1.3"
+    samples.clear()
+    stop.clear()
+    thread=threading.Thread(target=monitor)
+    thread.start()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending=[pool.submit(fetch,"/api/site-check",b'{"url":"http://fixture.invalid/slow"}',200,"192.0.2.3") for _ in range(2)]
+        time.sleep(.25)
+        assert json.loads(fetch("/api/site-check",b"{}",429,"192.0.2.3"))["error"]["code"]=="BUSY"
+        for future in pending: future.result()
+    stop.set()
+    thread.join()
+    print(mode,"two concurrent peak MiB",round(max(samples)/1024,2),flush=True)
     ref=pathlib.Path("build-reference.json")
-    if mode=="next": ref.write_text(json.dumps(reports[0]))
+    if mode=="next": ref.write_text(json.dumps([reports[0],tls]))
     else:
-        assert all(r == json.loads(ref.read_text()) for r in reports), reports[0]
+        baseline,secure=json.loads(ref.read_text())
+        assert all(r == baseline for r in reports) and secure==tls, reports[0]
         for body,status in [(b"x"*4097,400),(b"{}",400),(b'{"url":"http://127.0.0.1"}',403),
                             (b'{"url":"http://localhost"}',403),(b'{"url":"http://fixture.invalid:8080"}',400)]:
             fetch("/api/site-check",body,status)
@@ -88,11 +103,6 @@ try:
         ]:
             data=json.dumps({"url":"http://"+target}).encode()
             assert json.loads(fetch(api,data,status,other))["error"]["code"]==code
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            pending=[pool.submit(fetch,api,b'{"url":"http://fixture.invalid/slow"}',200,other) for _ in range(2)]
-            time.sleep(.25)
-            assert json.loads(fetch(api,b"{}",429,other))["error"]["code"]=="BUSY"
-            for future in pending: future.result()
         fetch(api,b"{}",400,other)
 finally:
     stop.set()

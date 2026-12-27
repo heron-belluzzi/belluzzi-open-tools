@@ -274,4 +274,3 @@ fn limits() {
     assert!(rates.admit("a", t + Duration::from_secs(600)).is_ok());
     assert_eq!(preferred("fr,en-us;q=0.8,pt;q=0.7"), "en");
 }
-

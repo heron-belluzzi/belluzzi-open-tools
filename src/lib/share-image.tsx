@@ -108,4 +108,3 @@ export default async function OpenGraphImage({ params }: Props) {
     size,
   );
 }
-export const dynamic = "force-static";
