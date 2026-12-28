@@ -10,8 +10,9 @@ env = dict(os.environ, HOSTNAME="127.0.0.1", PORT="3000",
            NODE_OPTIONS="--require="+os.path.abspath("edge/mock.cjs"))
 if mode=="single": env["TOOLS_ONE_SHOT"]="1"
 proc = subprocess.Popen(cmd, env=env, start_new_session=True)
-def fetch(path, data=None, status=200, client="192.0.2.1"):
+def fetch(path, data=None, status=200, client="192.0.2.1", navigation=False):
     req = Request("http://127.0.0.1:3000"+path, data, {"Content-Type":"application/json","X-Real-IP":client})
+    if navigation: req.add_header("Sec-Fetch-Dest", "document")
     try:
         res = urlopen(req,timeout=20)
     except HTTPError as err:
@@ -105,8 +106,8 @@ try:
     thread.join()
     print(mode,"two concurrent peak MiB",round(max(samples)/1024,2),"CPU s",round(ticks()-start,3),flush=True)
     if mode=="edge": assert len(children(proc.pid))==2
-    time.sleep(6)
-    print(mode,"after 6s MiB",round(sample(proc.pid)/1024,2),flush=True)
+    time.sleep(7)
+    print(mode,"after 7s MiB",round(sample(proc.pid)/1024,2),flush=True)
     if mode!="next": assert not children(proc.pid)
     ref=pathlib.Path("build-reference.json")
     if mode=="next": ref.write_text(json.dumps([reports[0],tls]))
@@ -148,7 +149,7 @@ try:
         assert report["target"]["normalizedUrl"] == "http://fixture.invalid/" + path
         return round((time.monotonic() - begin) * 1000, 2)
 
-    def series(index, name, batches, width, gap):
+    def series(index, name, batches, width, gap, navigation=False):
         if mode != "next":
             assert not children(proc.pid)
         points = []
@@ -172,15 +173,22 @@ try:
                 for batch in range(batches):
                     due = time.monotonic() + (gap if batch else 0)
                     for page in paths:
-                        fetch(page)
+                        fetch(page, navigation=navigation)
+                    if navigation and not batch:
+                        time.sleep(.25)
                     time.sleep(max(0, due - time.monotonic()))
                     path = "slow" if width == 2 else ""
-                    jobs = [pool.submit(timed, path, f"198.51.100.{index*40+batch*width+j+1}")
+                    jobs = [pool.submit(timed, path, f"198.18.{index}.{batch*width+j+1}")
                             for j in range(width)]
-                    latencies.extend(job.result() for job in jobs)
+                    for job in jobs:
+                        try:
+                            latencies.append(job.result())
+                        except Exception:
+                            print(mode, name, trial, "request error", batch, flush=True)
+                            raise
                     lifetimes.append(sorted(children(proc.pid)))
             # Include teardown and the same idle window for the original.
-            time.sleep(6)
+            time.sleep(7)
             if mode != "next":
                 assert not children(proc.pid)
         finally:
@@ -192,7 +200,7 @@ try:
         assert points[0][1] and points[-1][1]
         area = sum((b[0]-a[0])*(a[1]+b[1])/2048 for a,b in zip(points, points[1:]))
         print("mixed", json.dumps(dict(
-            mode=mode, scenario=name, pages=batches*len(paths), checks=len(latencies),
+            mode=mode, scenario=name, trial=trial, errors=0, pages=batches*len(paths), checks=len(latencies),
             cpu_s=round(cpu,3), elapsed_s=round(end-begin,3),
             p95_ms=sorted(latencies)[(95*len(latencies)-1)//100],
             latency_ms=latencies, tree_peak_MiB=round(max(v for _,v in points)/1024,2),
@@ -203,10 +211,14 @@ try:
 
     api_path = "/api/site-check"
     if mode != "single":
-        for index, pause in enumerate((4.9, 5.0, 5.1)):
-            series(index, f"gap-{pause}", 5, 1, pause)
-        series(3, "retire-21", 21, 1, 0)
-        series(4, "double", 11, 2, 0)
+        for trial in range(2):
+            offset = trial * 10
+            for index, pause in enumerate((4.9, 5.0, 5.1, 6.3)):
+                series(offset+index, f"gap-{pause}", 5, 1, pause)
+            series(offset+4, "retire-21", 21, 1, 0)
+            series(offset+5, "double", 11, 2, 0)
+            series(offset+6, "navigation-5", 5, 1, 5, True)
+
 finally:
     stop.set()
     if proc.poll() is None: os.killpg(proc.pid,signal.SIGTERM)

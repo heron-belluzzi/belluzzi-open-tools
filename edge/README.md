@@ -7,8 +7,14 @@ The workflow has no production access or promotion step.
 The Rust listener serves the Next static export, negotiates language, handles aliases,
 owns POST validation, admission, concurrency, deadlines and status mapping. Each of
 two exclusive slots starts a Node 22 process lazily. A successful process is eligible
-for reuse for five seconds after its last response, up to 20 jobs. Set TOOLS_ONE_SHOT=1
+for reuse for six seconds after its last response, up to 20 jobs. Set TOOLS_ONE_SHOT=1
 to disable reuse on the next service start. Remove the variable to restore reuse.
+A document GET for /pt/check or /en/check can start the first slot early.
+This hint is untrusted. It cannot extend expiry, run a check, supply a URL or
+bypass admission. Navigations without submissions can cost one startup per
+six seconds. Static visits without this hint leave the analyzer cold.
+The export verifies that Cheerio's parser entry exports the identical load
+function before bypassing unused streaming and HTTP imports in the child.
 Requests and responses use one JSON line per message on private pipes. URLs never
 appear on the command line. One request owns a pipe until completion, even after
 client disconnect. An invalid frame, error report, or 18-second deadline retires the
@@ -85,13 +91,24 @@ pass visits all twelve localized pages, then 240 sequential HTML GETs and four s
 mocked HTTP POSTs including the first cold call, followed by ten distinct URLs.
 A separate mock checks TLS report parity and two slow concurrent
 checks exercise the BUSY response while measuring the concurrent peak. Linux process-tree PSS is sampled after warmup and every 10 ms during
-the POSTs. Six seconds after the concurrent pair, CI checks that no worker remains.
+the POSTs. Seven seconds after the concurrent pair, CI checks that no worker remains.
 CPU seconds come from /proc stat including live and waited-for children, excluding
 the client, browser, PM2 and reverse proxy. Short peaks may be missed and CPU resolution
 is one clock tick. Compare trends over multiple runs before making capacity guarantees.
 The report comparison excludes timestamps and elapsed durations. No real target is needed.
 
-### Reference run
+CI repeats mixed traffic twice per server, including 4.9, 5, 5.1 and 6.3
+second pauses, the 21st job and eleven overlapping pairs. Each batch includes
+12 page requests during the pause. Only navigation-5 adds document headers
+and 250 ms after the first page set. Direct series include cold starts.
+The nearest-rank p95 of five is the maximum. Compare raw latencies too.
+An unexpected status or mismatched target fails the run. Tree averages
+integrate 25 ms samples through seven seconds of final idle time.
+Review both cold and navigation results before considering a switch.
+The Debian 12 x86-64 archive includes this guide, RELEASE and SHA256SUMS.
+CI exercises Ubuntu with a glibc compatibility check, not a Debian host.
+
+### Historical reference run (five-second policy)
 
 [Run 52176439534](https://github.com/heron-belluzzi/belluzzi-open-tools/actions/runs/52176439534)
 compared the following modes in order on one disposable runner. The first analysis

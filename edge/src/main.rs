@@ -143,8 +143,13 @@ fn preferred(s: &str) -> &str {
     best.0
 }
 const TOOLS: [&str; 5] = ["qr", "pass", "data", "utm", "check"];
-async fn files(mut req: Request) -> Response {
+async fn files(State(l): State<Arc<Limits>>, mut req: Request) -> Response {
     let path = req.uri().path().to_owned();
+    if req.method() == "GET" && matches!(path.as_str(), "/pt/check" | "/en/check")
+        && req.headers().get("sec-fetch-dest").is_some_and(|v| v == "document")
+    {
+        l.pool.prepare();
+    }
     let h = req.headers();
     let host = header(h, "host")
         .split(':')

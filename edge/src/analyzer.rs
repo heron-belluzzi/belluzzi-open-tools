@@ -7,7 +7,7 @@ use tokio::{
     time::{timeout, Instant},
 };
 
-const IDLE: Duration = Duration::from_secs(5);
+const IDLE: Duration = Duration::from_secs(6);
 const DEADLINE: Duration = Duration::from_secs(18);
 const MAX_JOBS: u32 = 20;
 const MAX_FRAME: u64 = 4 * 1024 * 1024;
@@ -85,24 +85,43 @@ impl Pool {
         {
             worker.stop().await;
         } else {
-            let expires = Instant::now() + IDLE;
-            worker.expires = expires;
-            *guard = Some(worker);
-            tokio::spawn(async move {
-                tokio::time::sleep_until(expires).await;
-                let expired = {
-                    let mut guard = slot.lock().await;
-                    if guard.as_ref().is_some_and(|w| w.expires == expires) {
-                        guard.take()
-                    } else {
-                        None
-                    }
-                };
-                if let Some(worker) = expired {
-                    worker.stop().await;
-                }
-            });
+            Self::park(slot, &mut guard, worker);
         }
         result.unwrap_or_else(|_| Ok(serde_json::json!({"error":{"code":"TIMEOUT"}})))
+    }
+
+    // At most one speculative child. Navigation never extends a worker's lifetime.
+    pub fn prepare(&self) {
+        if std::env::var_os("TOOLS_ONE_SHOT").is_some() {
+            return;
+        }
+        let slot = &self.0[0];
+        if let Ok(mut guard) = slot.try_lock() {
+            if guard.is_none() {
+                if let Ok(worker) = Worker::spawn() {
+                    Self::park(Arc::clone(slot), &mut guard, worker);
+                }
+            }
+        }
+    }
+
+    fn park(slot: Slot, guard: &mut Option<Worker>, mut worker: Worker) {
+        let expires = Instant::now() + IDLE;
+        worker.expires = expires;
+        *guard = Some(worker);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(expires).await;
+            let expired = {
+                let mut guard = slot.lock().await;
+                if guard.as_ref().is_some_and(|w| w.expires == expires) {
+                    guard.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(worker) = expired {
+                worker.stop().await;
+            }
+        });
     }
 }
