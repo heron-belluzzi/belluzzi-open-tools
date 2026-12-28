@@ -15,6 +15,7 @@ mv "$proxy" "$proxy.disabled"
 mv "$api" "$api.disabled"
 set -x
 TOOLS_EXPORT=1 npx --no-install next build
+python3 edge/client_sources.py
 for lang in pt en; do
   test -s out/$lang.html
   test -s out/$lang/opengraph-image

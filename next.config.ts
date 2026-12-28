@@ -31,6 +31,7 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   output: process.env.TOOLS_EXPORT ? "export" : "standalone",
+  productionBrowserSourceMaps: !!process.env.TOOLS_EXPORT,
   poweredByHeader: false,
   reactStrictMode: true,
   async headers() {

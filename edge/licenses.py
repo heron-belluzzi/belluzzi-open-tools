@@ -59,20 +59,49 @@ def npm(dest):
             "node_modules", "test", "tests", "__tests__", "*.test.*", "*.spec.*", ".github"))
     direct = {"node_modules/" + name for name in packages[""]["dependencies"]}
     missing = []
+    upstream = json.loads(Path("edge/notices/sources.json").read_text())
+    modules = json.loads(Path("build/client-sources.json").read_text())
+    reviewed = {}
+    native = {"@img/sharp-libvips-linux-x64", "@img/sharp-libvips-linuxmusl-x64"}
+    stage = dest.parent.parent
+    assert not list((stage / "out").rglob("*.map"))
     for path, pkg in sorted(packages.items()):
         root = Path(path)
         if not path or pkg.get("dev") or not root.is_dir():
             continue
         files = notices(root, dest / path)
+        name = path.removeprefix("node_modules/")
+        if name in upstream or name in native:
+            hits = [s for s in modules if path + "/" in s]
+            shipped = (stage / root).is_dir()
+            assert shipped == (root in runtime)
+            record = {"version": pkg["version"], "runtime": shipped,
+                      "client_sources": len(hits)}
+            if name in native:
+                assert not hits and not shipped
+                assert not any((stage / "out").rglob("*.so*"))
+                assert not any((stage / "out").rglob("*.node"))
+            else:
+                version, url = upstream[name]
+                assert version == pkg["version"], name
+                record["notice_source"] = url
+                target = dest / path
+                target.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(Path("edge/notices") / name / "LICENSE", target / "LICENSE")
+                files.append("LICENSE")
+            reviewed[name] = record
+            print("Package evidence", name, record)
         if root in runtime and not files:
             raise RuntimeError("Missing runtime notices for " + path)
         if path in direct:
             direct.remove(path)
             if not files or not all((dest / path / f).stat().st_size for f in files):
                 missing.append(path)
-        if not files or all(f.lower().startswith("readme") for f in files):
+        if name not in native and (not files or all(f.lower().startswith("readme") for f in files)):
             print("Review client notice:", path, pkg.get("license"), files)
         yield [path, pkg["version"], pkg.get("license"), files, root in runtime]
+    assert set(upstream) <= reviewed.keys()
+    (dest / "reviewed.json").write_text(json.dumps(reviewed, indent=2, sort_keys=True))
     if direct or missing:
         raise RuntimeError(f"Missing direct notices: {sorted(direct)} {missing}")
     compiled = Path("node_modules/next/dist/compiled")
