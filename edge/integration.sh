@@ -132,15 +132,19 @@ curl -fsS -H 'Content-Type: application/json' -d '{"url":"http://fixture.invalid
   http://127.0.0.1:13020/api/site-check -o "$work/report"
 grep -q normalizedUrl "$work/report"
 parent=$(systemctl show tools.service -p MainPID --value)
-child=$(pgrep -P "$parent" -x node)
-test "$(sudo readlink "/proc/$child/exe")" = "$(readlink -f "$release/bin/node")"
+mapfile -t children < <(pgrep -P "$parent" -x node)
+test "${#children[@]}" = 2
+for child in "${children[@]}"; do
+  test "$(sudo readlink "/proc/$child/exe")" = "$(readlink -f "$release/bin/node")"
+done
 echo "verified bundled Node under ProtectHome"
 configure 3020
 kill -HUP "$proxy"
 sleep 1
-test -d "/proc/$child"
+for child in "${children[@]}"; do test -d "/proc/$child"; done
 sudo systemctl stop tools.service
 # Unit stop can complete just before PID 1 collects the exited child.
+for child in "${children[@]}"; do
 for _ in {1..40}; do
   if [[ ! -d /proc/$child ]]; then break; fi
   sleep .05
@@ -149,6 +153,7 @@ if [[ -d /proc/$child ]]; then
   ps -p "$child" -o pid,ppid,state,comm
   exit 1
 fi
-echo 'systemd reaped the warm analyzer'
+done
+echo 'systemd reaped both warm analyzers'
 check 3020
 (cd "$release" && sha256sum --quiet -c SHA256SUMS)

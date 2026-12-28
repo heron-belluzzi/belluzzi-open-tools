@@ -5,14 +5,20 @@ Only the disposable GitHub-hosted runner starts a test service and local proxy.
 The workflow has no production access or promotion step.
 
 The Rust listener serves the Next static export, negotiates language, handles aliases,
-owns POST validation, admission, concurrency, deadlines and status mapping. Each of
-two exclusive slots starts a Node 22 process lazily. A successful process is eligible
-for reuse for six seconds after its last response, up to 20 jobs. Set TOOLS_ONE_SHOT=1
-to disable reuse on the next service start. Remove the variable to restore reuse.
-A document GET for /pt/check or /en/check can start the first slot early.
-This hint is untrusted. It cannot extend expiry, run a check, supply a URL or
-bypass admission. Navigations without submissions can cost one startup per
-six seconds. Static visits without this hint leave the analyzer cold.
+owns POST validation, admission, concurrency, deadlines and status mapping. Two exclusive
+Node 22 processes parse an in-memory document before the listener binds. This
+uses an injected offline request function, never a public URL or a user report.
+One ready process alone would leave the second simultaneous request cold.
+Sequential checks prefer the first slot. After 20 jobs or any error the owner
+kills and waits for its child, then refills that slot in the background.
+The other ready slot takes new work. When both are busy with replacement,
+requests can wait for readiness within the same 18-second analysis budget.
+A failed refill exits the service for systemd recovery. No idle timer replaces
+healthy resident processes. This trades higher idle PSS and potentially longer
+retention of unreachable heap data for predictable latency after quiet periods.
+Set TOOLS_ONE_SHOT=1 for process isolation per check. TOOLS_LAZY=1 retains
+the previous six-second idle eviction and document hint. One-shot takes
+precedence. Both overrides require a service restart.
 The export verifies that Cheerio's parser entry exports the identical load
 function before bypassing unused streaming and HTTP imports in the child.
 Requests and responses use one JSON line per message on private pipes. URLs never
@@ -85,13 +91,13 @@ runs 12 additional times against each direct listener without retries. Keep text
 and background changes atomic on selected tabs, as crossfading the two can produce
 an intermediate unreadable state even when the final colors pass.
 
-The isolated comparison runs edge/measure.py next before export and then single
-and edge on the same runner. All inherit the synthetic preload. A single warm
+The isolated comparison runs edge/measure.py next before export and then single,
+resident and legacy edge on the same runner. All inherit the synthetic preload. A single warm
 pass visits all twelve localized pages, then 240 sequential HTML GETs and four sequential
-mocked HTTP POSTs including the first cold call, followed by ten distinct URLs.
+mocked HTTP POSTs including the first API call, followed by ten distinct URLs.
 A separate mock checks TLS report parity and two slow concurrent
 checks exercise the BUSY response while measuring the concurrent peak. Linux process-tree PSS is sampled after warmup and every 10 ms during
-the POSTs. Seven seconds after the concurrent pair, CI checks that no worker remains.
+the POSTs. Seven seconds after the concurrent pair, CI requires two resident workers and zero lazy or one-shot workers.
 CPU seconds come from /proc stat including live and waited-for children, excluding
 the client, browser, PM2 and reverse proxy. Short peaks may be missed and CPU resolution
 is one clock tick. Compare trends over multiple runs before making capacity guarantees.
@@ -100,13 +106,20 @@ The report comparison excludes timestamps and elapsed durations. No real target 
 CI repeats mixed traffic twice per server, including 4.9, 5, 5.1 and 6.3
 second pauses, the 21st job and eleven overlapping pairs. Each batch includes
 12 page requests during the pause. Only navigation-5 adds document headers
-and 250 ms after the first page set. Direct series include cold starts.
+and 250 ms after the first page set. Direct series include any cold starts.
+Two additional 60-second quiet periods on Next and resident check PID stability,
+idle CPU and PSS, followed directly by 21 POSTs without page requests. Boot
+costs are logged separately. Use first_ms for the return from idle and last_ms
+for the 21st response. Replacements count toward CPU and PSS.
 The nearest-rank p95 of five is the maximum. Compare raw latencies too.
 An unexpected status or mismatched target fails the run. Tree averages
 integrate 25 ms samples through seven seconds of final idle time.
 Review both cold and navigation results before considering a switch.
 The Debian 12 x86-64 archive includes this guide, RELEASE and SHA256SUMS.
-CI exercises Ubuntu with a glibc compatibility check, not a Debian host.
+CI runs the unpacked package in Debian 12 userspace on a shared Linux kernel
+with networking disabled except loopback, checking hashes, startup, both
+locales and a blocked target. The separate Ubuntu host exercises systemd,
+Nginx, Playwright and rollback. This does not validate a specific live host.
 
 ### Historical reference run (five-second policy)
 

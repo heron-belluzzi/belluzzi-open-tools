@@ -254,6 +254,7 @@ async fn main() {
         slots: Arc::new(Semaphore::new(2)),
         pool: analyzer::Pool::default(),
     });
+    limits.pool.start().await.expect("analyzer initialization failed");
     let app = Router::new()
         .route("/api/site-check", post(check))
         .route("/api/health", get(health))

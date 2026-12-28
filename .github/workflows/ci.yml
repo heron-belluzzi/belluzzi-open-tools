@@ -71,10 +71,18 @@ jobs:
       - run: bash edge/export.sh
       - run: python3 edge/boundary.py
       - run: python3 edge/measure.py single
+      - run: python3 edge/measure.py resident
       - run: python3 edge/measure.py edge
       - run: TOOLS_EDGE=1 npm run test:e2e -- --retries=0
       - run: TOOLS_EDGE=1 npm run test:e2e -- e2e/data-studio.spec.ts -g 'supports keyboard tabs' --repeat-each=12 --retries=0 --workers=2
       - run: bash edge/package.sh
+      - name: Exercise release on Debian 12 userspace
+        run: |
+          sha256sum -c tools-linux-x64.tar.gz.sha256
+          docker run --rm --network none --read-only --user 65534:65534 --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:exec,nosuid,nodev,size=512m,mode=1777 \
+            -v "$PWD/tools-linux-x64.tar.gz:/input.tar.gz:ro" -v "$PWD/edge/debian.sh:/check.sh:ro" \
+            debian:12-slim bash /check.sh
       - name: Verify systemd, Nginx cutover and rollback on disposable runner
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}

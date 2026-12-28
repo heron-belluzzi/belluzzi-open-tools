@@ -9,6 +9,8 @@ cmd = ["node",".next/standalone/server.js"] if mode == "next" else ["edge/target
 env = dict(os.environ, HOSTNAME="127.0.0.1", PORT="3000",
            NODE_OPTIONS="--require="+os.path.abspath("edge/mock.cjs"))
 if mode=="single": env["TOOLS_ONE_SHOT"]="1"
+if mode=="edge": env["TOOLS_LAZY"]="1"
+boot = time.monotonic()
 proc = subprocess.Popen(cmd, env=env, start_new_session=True)
 def fetch(path, data=None, status=200, client="192.0.2.1", navigation=False):
     req = Request("http://127.0.0.1:3000"+path, data, {"Content-Type":"application/json","X-Real-IP":client})
@@ -59,6 +61,7 @@ try:
             fetch("/api/health")
             break
         except OSError: time.sleep(.1)
+    print(mode, "boot ms", round((time.monotonic()-boot)*1000,2), "boot tree CPU s", ticks(), flush=True)
     paths = ["/"+lang+slug for lang in ("pt","en") for slug in ("","/pass","/check","/data","/utm","/qr")]
     for path in paths: assert b"<html" in fetch(path)
     time.sleep(1)
@@ -108,7 +111,8 @@ try:
     if mode=="edge": assert len(children(proc.pid))==2
     time.sleep(7)
     print(mode,"after 7s MiB",round(sample(proc.pid)/1024,2),flush=True)
-    if mode!="next": assert not children(proc.pid)
+    if mode=="resident": assert len(children(proc.pid))==2
+    elif mode!="next": assert not children(proc.pid)
     ref=pathlib.Path("build-reference.json")
     if mode=="next": ref.write_text(json.dumps([reports[0],tls]))
     else:
@@ -140,6 +144,22 @@ try:
                 if i<18: assert children(proc.pid)==first
             assert not children(proc.pid)
             print("timeout recovery and 20-job retirement verified",flush=True)
+        if mode=="resident":
+            time.sleep(1)
+            before=children(proc.pid)
+            assert len(before)==2
+            fetch(api,b'{"url":"http://fixture.invalid/hang"}',408,other)
+            time.sleep(1)
+            assert len(before & children(proc.pid))==1
+            first=children(proc.pid)
+            assert len(first)==2
+            for i in range(20):
+                fetch(api,b'{"url":"http://fixture.invalid/"}',200,f"192.0.2.{20+i//10}")
+                if i<19: assert children(proc.pid)==first
+            assert len(first & children(proc.pid))==1
+            time.sleep(1)
+            assert len(children(proc.pid))==2
+            print("resident timeout recovery and 20-job retirement verified",flush=True)
     # Separate clients keep the benchmark below the per-IP limiter.
     # Both implementations start each series with the HTTP server warm.
     def timed(path, client):
@@ -150,8 +170,10 @@ try:
         return round((time.monotonic() - begin) * 1000, 2)
 
     def series(index, name, batches, width, gap, navigation=False):
-        if mode != "next":
+        if mode == "resident": assert len(children(proc.pid)) == 2
+        elif mode != "next":
             assert not children(proc.pid)
+        pages = [] if name == "post-idle" else paths
         points = []
         done = threading.Event()
 
@@ -172,7 +194,7 @@ try:
             with ThreadPoolExecutor(max_workers=width) as pool:
                 for batch in range(batches):
                     due = time.monotonic() + (gap if batch else 0)
-                    for page in paths:
+                    for page in pages:
                         fetch(page, navigation=navigation)
                     if navigation and not batch:
                         time.sleep(.25)
@@ -189,7 +211,8 @@ try:
                     lifetimes.append(sorted(children(proc.pid)))
             # Include teardown and the same idle window for the original.
             time.sleep(7)
-            if mode != "next":
+            if mode == "resident": assert len(children(proc.pid)) == 2
+            elif mode != "next":
                 assert not children(proc.pid)
         finally:
             done.set()
@@ -200,9 +223,9 @@ try:
         assert points[0][1] and points[-1][1]
         area = sum((b[0]-a[0])*(a[1]+b[1])/2048 for a,b in zip(points, points[1:]))
         print("mixed", json.dumps(dict(
-            mode=mode, scenario=name, trial=trial, errors=0, pages=batches*len(paths), checks=len(latencies),
+            mode=mode, scenario=name, trial=trial, errors=0, pages=batches*len(pages), checks=len(latencies),
             cpu_s=round(cpu,3), elapsed_s=round(end-begin,3),
-            p95_ms=sorted(latencies)[(95*len(latencies)-1)//100],
+            first_ms=latencies[0], last_ms=latencies[-1], p95_ms=sorted(latencies)[(95*len(latencies)-1)//100],
             latency_ms=latencies, tree_peak_MiB=round(max(v for _,v in points)/1024,2),
             tree_end_MiB=round(points[-1][1]/1024,2), tree_MiB_s=round(area,2),
             tree_avg_MiB=round(area/(end-begin),2), samples=len(points),
@@ -210,6 +233,15 @@ try:
         )), flush=True)
 
     api_path = "/api/site-check"
+    if mode in ("next", "resident"):
+        for trial in range(2):
+            before = children(proc.pid)
+            idle_cpu = ticks()
+            time.sleep(60)
+            assert before == children(proc.pid)
+            print(mode, "60s idle CPU s", round(ticks()-idle_cpu,3),
+                  "tree MiB", round(sample(proc.pid)/1024,2), flush=True)
+            series(30+trial, "post-idle", 21, 1, 0)
     if mode != "single":
         for trial in range(2):
             offset = trial * 10

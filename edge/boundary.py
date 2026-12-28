@@ -40,8 +40,9 @@ def children(proc):
 
 
 @contextlib.contextmanager
-def service(cwd=None):
+def service(cwd=None, resident=False):
     env = dict(os.environ, TOOLS_PORT="3042", NODE_OPTIONS="" if cwd else f"--require={PRELOAD}")
+    if not resident: env["TOOLS_LAZY"] = "1"
     proc = subprocess.Popen([BINARY], cwd=cwd, env=env, start_new_session=True)
     try:
         for _ in range(50):
@@ -69,6 +70,7 @@ with tempfile.TemporaryDirectory() as directory:
     fake = Path(directory) / "build/edge/analyze.js"
     fake.parent.mkdir(parents=True)
     fake.write_text("""
+if (process.argv[2] === "--prepare") process.stdout.write("ready\\n");
 const lines = require("node:readline").createInterface({input:process.stdin});
 lines.on("line", line => {
     const {id,url} = JSON.parse(line);
@@ -81,6 +83,14 @@ lines.on("line", line => {
         for case in ("empty", "large", "wrong"):
             assert post(conn, body(case), 502) == {"error":{"code":"TARGET_UNREACHABLE"}}
             assert not children(proc)
+            health(conn)
+    with service(directory, resident=True) as proc, contextlib.closing(client()) as conn:
+        for case in ("empty", "large", "wrong"):
+            before = children(proc)
+            assert len(before) == 2
+            assert post(conn, body(case), 502) == {"error":{"code":"TARGET_UNREACHABLE"}}
+            assert len(before & children(proc)) == 1
+            time.sleep(.5)
             health(conn)
     print("invalid, oversized and mismatched child frames rejected and reaped")
 

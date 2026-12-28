@@ -20,9 +20,10 @@ struct Worker {
 }
 
 impl Worker {
-    fn spawn() -> io::Result<Self> {
+    fn spawn(prepare: bool) -> io::Result<Self> {
         let mut child = Command::new("node")
             .arg("build/edge/analyze.js")
+            .args(prepare.then_some("--prepare"))
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -30,6 +31,17 @@ impl Worker {
             .spawn()?;
         let output = BufReader::new(child.stdout.take().unwrap());
         Ok(Self { child, output, jobs: 0, expires: Instant::now() })
+    }
+
+    async fn ready() -> io::Result<Self> {
+        let mut worker = Self::spawn(true)?;
+        let mut ack = [0; 6];
+        let read = timeout(Duration::from_secs(5), worker.output.read_exact(&mut ack)).await;
+        if !matches!(read, Ok(Ok(_))) || &ack != b"ready\n" || !worker.output.buffer().is_empty() {
+            worker.stop().await;
+            return Err(io::Error::other("analyzer startup failed"));
+        }
+        Ok(worker)
     }
 
     async fn request(&mut self, url: &str) -> io::Result<Value> {
@@ -62,9 +74,60 @@ type Slot = Arc<Mutex<Option<Worker>>>;
 pub struct Pool([Slot; 2]);
 
 impl Pool {
+    fn resident() -> bool {
+        std::env::var_os("TOOLS_ONE_SHOT").is_none() && std::env::var_os("TOOLS_LAZY").is_none()
+    }
+
+    pub async fn start(&self) -> io::Result<()> {
+        if Self::resident() {
+            let (a, b) = tokio::try_join!(Worker::ready(), Worker::ready())?;
+            *self.0[0].lock().await = Some(a);
+            *self.0[1].lock().await = Some(b);
+        }
+        Ok(())
+    }
+
+    // Keep the guard during refill. Prefer the first slot for serial loads so
+    // the other can immediately serve request 21 while the first is refilled.
+    async fn prepared(&self, url: &str) -> io::Result<Value> {
+        let until = Instant::now() + DEADLINE;
+        let acquire = async {
+            tokio::select! {
+                biased;
+                a = self.0[0].clone().lock_owned() => a,
+                b = self.0[1].clone().lock_owned() => b,
+            }
+        };
+        let timed_out = || serde_json::json!({"error":{"code":"TIMEOUT"}});
+        let Ok(mut slot) = tokio::time::timeout_at(until, acquire).await else {
+            return Ok(timed_out());
+        };
+        let mut worker = slot.take().ok_or_else(|| io::Error::other("missing analyzer"))?;
+        let result = tokio::time::timeout_at(until, worker.request(url)).await;
+        if matches!(&result, Ok(Ok(v)) if v.get("error").is_none()) && worker.jobs < MAX_JOBS {
+            *slot = Some(worker);
+        } else {
+            worker.stop().await;
+            tokio::spawn(async move {
+                match Worker::ready().await {
+                    Ok(next) => *slot = Some(next),
+                    Err(_) => {
+                        // Fail closed. systemd restarts the group with bounded start limits.
+                        eprintln!("analyzer refill failed");
+                        std::process::exit(1);
+                    }
+                }
+            });
+        }
+        result.unwrap_or_else(|_| Ok(timed_out()))
+    }
+
     // Admission already limits requests to two. Each pipe has exactly one owner
     // until the complete response is consumed or the child is killed and reaped.
     pub async fn analyze(&self, url: &str) -> io::Result<Value> {
+        if Self::resident() {
+            return self.prepared(url).await;
+        }
         let (slot, mut guard) = self.0.iter()
             .find_map(|s| s.try_lock().ok().map(|g| (Arc::clone(s), g)))
             .ok_or_else(|| io::Error::other("no free analyzer"))?;
@@ -72,12 +135,12 @@ impl Pool {
             Some(mut w) => {
                 if w.expires <= Instant::now() || w.child.try_wait()?.is_some() {
                     w.stop().await;
-                    Worker::spawn()?
+                    Worker::spawn(false)?
                 } else {
                     w
                 }
             }
-            None => Worker::spawn()?,
+            None => Worker::spawn(false)?,
         };
         let result = timeout(DEADLINE, worker.request(url)).await;
         if !matches!(&result, Ok(Ok(v)) if v.get("error").is_none())
@@ -92,13 +155,13 @@ impl Pool {
 
     // At most one speculative child. Navigation never extends a worker's lifetime.
     pub fn prepare(&self) {
-        if std::env::var_os("TOOLS_ONE_SHOT").is_some() {
+        if Self::resident() || std::env::var_os("TOOLS_ONE_SHOT").is_some() {
             return;
         }
         let slot = &self.0[0];
         if let Ok(mut guard) = slot.try_lock() {
             if guard.is_none() {
-                if let Ok(worker) = Worker::spawn() {
+                if let Ok(worker) = Worker::spawn(false) {
                     Self::park(Arc::clone(slot), &mut guard, worker);
                 }
             }
